@@ -1,3 +1,6 @@
+from pathlib import Path
+
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,3 +20,7 @@ class Settings(BaseSettings):
   llm_max_tokens: int = 4096
   llm_enable_thinking: bool = False
   log_level: str = "INFO"
+
+  workspace_root: Path = Field(default_factory=Path.cwd)
+  max_retries: int = Field(default=3, ge=1, le=5)
+  max_context_chars: int = Field(default=90_000, ge=1_000)
