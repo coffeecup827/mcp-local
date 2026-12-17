@@ -4,7 +4,7 @@
       "type": "stdio",
       "command": "/usr/bin/uv",
       "args": [
-        "--directory",
+        "--project",
         "/home/altair/mcp/mcp-local/",
         "run",
         "mcp-local"
@@ -12,8 +12,7 @@
       "env": {
         "MCP_LOCAL_LLM_BASE_URL": "http://127.0.0.1:8080",
         "MCP_LOCAL_LLM_MODEL": "Qwen3.5-4B",
-        "MCP_LOCAL_LOG_LEVEL": "INFO",
-        "MCP_LOCAL_WORKSPACE_ROOT": "${workspaceFolder}"
+        "MCP_LOCAL_LOG_LEVEL": "INFO"
       },
       "tools": ["*"]
     }
