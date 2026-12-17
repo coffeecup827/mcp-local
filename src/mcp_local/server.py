@@ -11,6 +11,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_local.config import Settings
+from mcp_local.engine.patcher import PatchError, apply_patches, parse_search_replace
 from mcp_local.engine.validator import validate_syntax
 from mcp_local.llm_client import ChatMessage, LlamaClient, LLMClientError
 from mcp_local.logger_config import logger_config
@@ -59,37 +60,6 @@ async def app_lifespan(_server: MCPServer) -> AsyncGenerator[AppContext, None]:
       yield AppContext(settings=settings, http=client, llm=llm, workspace=workspace)
     finally:
       logger.info("Shutting down mcp-local lifespan and closing HTTP pool.")
-
-mcp = MCPServer("mcp-local", lifespan=app_lifespan)
-
-@mcp.tool()
-async def ping_llm(ctx: Context[AppContext]) -> dict[str, Any]:
-  """Check whether the local llama-server is reachable and ready for inference."""
-  app = ctx.request_context.lifespan_context
-  try:
-    health_resp = await app.http.get("/health", timeout=5.0)
-    health_resp.raise_for_status()
-    health_body: Any = health_resp.json()
-  except httpx.ConnectError as exc:
-    raise ToolError(
-      f"Cannot reach llama-server at {app.settings.llm_base_url}. "
-      "Start it with `systemctl --user start llama-qwen`."
-    ) from exc
-  except httpx.HTTPStatusError as exc:
-    raise ToolError(
-      f"llama-server /health returned HTTP {exc.response.status_code}: "
-      f"{exc.response.text[:200]}"
-    ) from exc
-  except (httpx.HTTPError, ValueError) as exc:
-    raise ToolError(f"Invalid response probing llama-server /health: {exc}") from exc
-
-  result: dict[str, Any] = {
-    "base_url": app.settings.llm_base_url,
-    "configured_model": app.settings.llm_model,
-    "health": health_body,
-  }
-
-  return result
 
 _OUTER_FENCE_RE = re.compile(r"^\s*```[a-zA-Z0-9_+-]*\n(.*)\n```\s*$", re.DOTALL)
 _MD_OUTER_FENCE_RE = re.compile(r"^\s*(`{3,4})(?:markdown|md)\n(.*)\n\1\s*$", re.DOTALL)
@@ -196,6 +166,177 @@ async def run_write_file(
     f"{app.settings.max_retries} attempts: {last_error}"
   )
 
+
+_PATCH_SYSTEM_PROMPT = (
+  "You are a precise local code-patching worker. Output ONLY one or more SEARCH/REPLACE "
+  "blocks in this exact format:\n"
+  "<<<<<<< SEARCH\n"
+  "<exact existing lines from the target file>\n"
+  "=======\n"
+  "<replacement lines>\n"
+  ">>>>>>> REPLACE\n\n"
+  "Rules:\n"
+  "1. Copy SEARCH lines verbatim from the target file, including exact indentation.\n"
+  "2. Include enough surrounding lines in SEARCH so it matches uniquely once.\n"
+  "3. Leave the REPLACE section empty only when deleting lines.\n"
+  "4. Never output the whole file or use placeholders like '# ... existing code ...'.\n"
+  "5. Implement the instructions literally using only APIs and signatures given in the "
+  "instructions, target file, or reference context."
+)
+
+
+async def run_patch_file(
+  app: AppContext,
+  path: str,
+  instructions: str,
+  context_files: Sequence[str] | None = None,
+) -> dict[str, object]:
+  """Generate, apply in memory, syntax-check, and write SEARCH/REPLACE patches."""
+  try:
+    target = app.workspace.resolve_path(path)
+    original = app.workspace.read_text(path)
+  except WorkspaceError as exc:
+    raise ToolError(str(exc)) from exc
+
+  context_payload = app.workspace.load_context(
+    context_files,
+    exclude=target,
+    max_chars=app.settings.max_context_chars,
+  )
+  lang = target.suffix.lstrip(".")
+
+  messages: list[ChatMessage] = [
+    ChatMessage(role="system", content=_PATCH_SYSTEM_PROMPT),
+    ChatMessage(
+      role="user",
+      content=(
+        f"Target file: {path}\n"
+        f"```{lang}\n{original}\n```\n\n"
+        f"Reference context:\n{context_payload}\n\n"
+        f"Instructions:\n{instructions}"
+      ),
+    ),
+  ]
+
+  last_error = "unknown patch error"
+  for attempt in range(1, app.settings.max_retries + 1):
+    try:
+      result = await app.llm.complete(messages)
+    except LLMClientError as exc:
+      raise ToolError(f"Local LLM request failed: {exc}") from exc
+
+    try:
+      blocks = parse_search_replace(result.content)
+      patched = apply_patches(original, blocks, filename=path)
+    except PatchError as exc:
+      last_error = str(exc)
+      logger.warning(
+        "patch_file failed to apply for %s (attempt %d/%d): %s",
+        path,
+        attempt,
+        app.settings.max_retries,
+        last_error,
+      )
+      messages.append(ChatMessage(role="assistant", content=result.content))
+      messages.append(
+        ChatMessage(
+          role="user",
+          content=(
+            f"Your patch could not be applied:\n{last_error}\n\n"
+            "Fix the SEARCH/REPLACE block(s) so every SEARCH section matches the target "
+            "file verbatim and uniquely. Output ONLY the corrected SEARCH/REPLACE block(s)."
+          ),
+        )
+      )
+      continue
+
+    validation = validate_syntax(target, patched.content)
+    if validation.valid:
+      try:
+        app.workspace.write_text(path, patched.content)
+      except WorkspaceError as exc:
+        raise ToolError(str(exc)) from exc
+
+      return {
+        "status": "ok",
+        "path": path,
+        "blocks_applied": len(blocks),
+        "attempts": attempt,
+        "checker": validation.checker,
+        "diff": patched.diff,
+      }
+
+    last_error = validation.error or "syntax check failed"
+    logger.warning(
+      "patch_file syntax check failed for %s (attempt %d/%d): %s",
+      path,
+      attempt,
+      app.settings.max_retries,
+      last_error,
+    )
+    messages.append(ChatMessage(role="assistant", content=result.content))
+    messages.append(
+      ChatMessage(
+        role="user",
+        content=(
+          f"Your patch applied, but the resulting file failed {validation.checker} "
+          f"syntax validation:\n{last_error}\n\n"
+          "Fix the bug and output ONLY the corrected SEARCH/REPLACE block(s)."
+        ),
+      )
+    )
+
+  raise ToolError(
+    f"patch_file failed for '{path}' after {app.settings.max_retries} attempts: {last_error}"
+  )
+
+mcp = MCPServer("mcp-local", lifespan=app_lifespan)
+
+@mcp.tool()
+async def ping_llm(ctx: Context[AppContext]) -> dict[str, Any]:
+  """Check whether the local llama-server is reachable and ready for inference."""
+  app = ctx.request_context.lifespan_context
+  try:
+    health_resp = await app.http.get("/health", timeout=5.0)
+    health_resp.raise_for_status()
+    health_body: Any = health_resp.json()
+  except httpx.ConnectError as exc:
+    raise ToolError(
+      f"Cannot reach llama-server at {app.settings.llm_base_url}. "
+      "Start it with `systemctl --user start llama-qwen`."
+    ) from exc
+  except httpx.HTTPStatusError as exc:
+    raise ToolError(
+      f"llama-server /health returned HTTP {exc.response.status_code}: "
+      f"{exc.response.text[:200]}"
+    ) from exc
+  except (httpx.HTTPError, ValueError) as exc:
+    raise ToolError(f"Invalid response probing llama-server /health: {exc}") from exc
+
+  result: dict[str, Any] = {
+    "base_url": app.settings.llm_base_url,
+    "configured_model": app.settings.llm_model,
+    "health": health_body,
+  }
+
+  return result
+
+@mcp.tool()
+async def patch_file(
+  ctx: Context[AppContext],
+  path: str,
+  instructions: str,
+  context_files: list[str] | None = None,
+) -> dict[str, object]:
+  """Apply targeted SEARCH/REPLACE edits to an existing workspace file via the local LLM.
+
+  Args:
+    path: Workspace-relative path of the existing file to edit.
+    instructions: Exact specification of the changes to apply.
+    context_files: Optional list of workspace-relative reference files to include.
+  """
+  app = ctx.request_context.lifespan_context
+  return await run_patch_file(app, path, instructions, context_files)
 
 @mcp.tool()
 async def write_file(
