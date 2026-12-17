@@ -1,2 +1,2 @@
 def main() -> None:
-    print("Hello from mcp-local!")
+  print("Hello from mcp-local!")
