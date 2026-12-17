@@ -22,19 +22,16 @@ class Workspace:
     """Return the canonical workspace root path."""
     return self._root
 
-  def resolve_path(self, rel_path: str) -> Path:
-    """Resolve a workspace-relative path, blocking traversal and symlink escapes."""
-    cleaned = rel_path.strip()
+  def resolve_path(self, raw_path: str) -> Path:
+    """Resolve a path inside the workspace, blocking traversal and symlink escapes."""
+    cleaned = raw_path.strip()
     if not cleaned or "\x00" in cleaned:
-      raise WorkspaceError("Path must be a non-empty relative path.")
+      raise WorkspaceError("Path must be a non-empty path.")
 
     candidate = Path(cleaned)
-    if candidate.is_absolute():
-      raise WorkspaceError(f"Absolute paths are not allowed: '{rel_path}'.")
-
-    resolved = (self._root / candidate).resolve()
+    resolved = (candidate if candidate.is_absolute() else self._root / candidate).resolve()
     if resolved == self._root or not resolved.is_relative_to(self._root):
-      raise WorkspaceError(f"Path '{rel_path}' escapes workspace root '{self._root}'.")
+      raise WorkspaceError(f"Path '{raw_path}' escapes workspace root '{self._root}'.")
     return resolved
 
   def read_text(self, rel_path: str) -> str:

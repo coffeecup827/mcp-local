@@ -15,7 +15,7 @@ class Settings(BaseSettings):
 
   llm_base_url: str = "http://127.0.0.1:8080"
   llm_model: str = "Qwen3.5-4B"
-  llm_timeout_seconds: float = 300.0
+  llm_timeout_seconds: float = 600.0
   llm_temperature: float = 0.6
   llm_top_p: float = 0.95
   llm_presence_penalty: float = 0.0

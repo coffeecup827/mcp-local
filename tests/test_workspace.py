@@ -73,3 +73,11 @@ def test_load_context_raises_on_budget_overflow(tmp_path: Path) -> None:
 
   with pytest.raises(WorkspaceError, match="exceeds remaining budget"):
     ws.load_context(["a.py", "b.py"], max_chars=900)
+
+def test_resolve_path_allows_in_workspace_absolute_path(tmp_path: Path) -> None:
+  ws = Workspace(tmp_path)
+  target = tmp_path / "include" / "schedule" / "PumpSchedule.h"
+
+  assert ws.resolve_path(str(target)) == target.resolve()
+  with pytest.raises(WorkspaceError, match="escapes workspace root"):
+    ws.resolve_path(str(tmp_path))
