@@ -60,7 +60,7 @@ class Workspace:
     exclude: Path | None = None,
     max_chars: int = 90_000,
   ) -> str:
-    """Read reference files within a character budget for LLM prompt context."""
+    """Read full reference files within a character budget, or raise on overflow."""
     if not context_files:
       return "None provided."
 
@@ -80,16 +80,15 @@ class Workspace:
         sections.append(f"### Context File: {rel}\n[Skipped: file not found]")
         continue
 
-      remaining = max_chars - used_chars
-      if remaining <= 500:
-        sections.append(f"### Context File: {rel}\n[Omitted: context budget reached]")
-        break
-
       text = path.read_text(encoding="utf-8", errors="replace")
-      if len(text) > remaining:
-        text = text[:remaining] + "\n... [TRUNCATED TO FIT CONTEXT BUDGET]"
+      projected = used_chars + len(text)
+      if projected > max_chars:
+        raise WorkspaceError(
+          f"Context file '{rel}' ({len(text)} chars) exceeds remaining budget "
+          f"({max_chars - used_chars} of {max_chars} chars available)."
+        )
 
-      used_chars += len(text)
+      used_chars = projected
       lang = path.suffix.lstrip(".")
       sections.append(f"### Context File: {rel}\n```{lang}\n{text}\n```")
 

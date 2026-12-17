@@ -14,7 +14,7 @@ def _build_app(
   tmp_path: Path,
   replies: list[str],
   *,
-  max_retries: int = 3,
+  max_context_chars: int = 90_000,
 ) -> AppContext:
   remaining = iter(replies)
 
@@ -25,7 +25,7 @@ def _build_app(
       json={"choices": [{"message": {"content": content}}]},
     )
 
-  settings = Settings(workspace_root=tmp_path, max_retries=max_retries)
+  settings = Settings(workspace_root=tmp_path, max_context_chars=max_context_chars)
   http = httpx.AsyncClient(
     base_url="http://127.0.0.1:8080",
     transport=httpx.MockTransport(handler),
@@ -44,41 +44,38 @@ async def test_write_file_strips_fences_and_writes(tmp_path: Path) -> None:
     res = await run_write_file(app, "src/math_utils.py", "Write add(a, b).")
 
   assert res["status"] == "ok"
-  assert res["attempts"] == 1
+  assert res["path"] == "src/math_utils.py"
+  assert res["lines"] == 2
   assert (tmp_path / "src/math_utils.py").read_text(encoding="utf-8") == (
     "def add(a: int, b: int) -> int:\n  return a + b\n"
   )
 
 
-async def test_write_file_retries_on_syntax_error_then_succeeds(tmp_path: Path) -> None:
-  app = _build_app(
-    tmp_path,
-    [
-      "def broken(:\n  pass\n",
-      "def fixed() -> int:\n  return 42\n",
-    ],
-  )
+async def test_write_file_rejects_empty_output_without_touching_disk(tmp_path: Path) -> None:
+  app = _build_app(tmp_path, ["```python\n   \n```"])
   async with app.http:
-    res = await run_write_file(app, "ok.py", "Write fixed().")
+    with pytest.raises(ToolError, match="empty content"):
+      await run_write_file(app, "empty.py", "Write valid code.")
 
-  assert res["attempts"] == 2
-  assert "return 42" in (tmp_path / "ok.py").read_text(encoding="utf-8")
+  assert not (tmp_path / "empty.py").exists()
 
 
-async def test_write_file_exhausts_retries_without_touching_disk(tmp_path: Path) -> None:
-  app = _build_app(tmp_path, ["def bad(:\n", "def still_bad(:\n"], max_retries=2)
+async def test_write_file_rejects_context_overflow_before_llm(tmp_path: Path) -> None:
+  (tmp_path / "ref.py").write_text("x" * 1_200, encoding="utf-8")
+  app = _build_app(tmp_path, [], max_context_chars=1_000)
   async with app.http:
-    with pytest.raises(ToolError, match="failed syntax validation"):
-      await run_write_file(app, "never.py", "Write valid code.")
+    with pytest.raises(ToolError, match="exceeds remaining budget"):
+      await run_write_file(app, "out.py", "Use ref.", context_files=["ref.py"])
 
-  assert not (tmp_path / "never.py").exists()
+  assert not (tmp_path / "out.py").exists()
 
 
 async def test_write_file_rejects_path_escape(tmp_path: Path) -> None:
-  app = _build_app(tmp_path, ["x = 1\n"])
+  app = _build_app(tmp_path, [])
   async with app.http:
     with pytest.raises(ToolError, match="escapes workspace root"):
       await run_write_file(app, "../outside.py", "Escape.")
+
 
 async def test_write_file_preserves_markdown_content(tmp_path: Path) -> None:
   doc = "# Architecture\n\n```python\nx = 1\n```\n"
@@ -86,5 +83,6 @@ async def test_write_file_preserves_markdown_content(tmp_path: Path) -> None:
   async with app.http:
     res = await run_write_file(app, "ARCHITECTURE.md", "Document architecture.")
 
-  assert res["checker"] == "skipped"
+  assert res["status"] == "ok"
+  assert res["lines"] == 5
   assert (tmp_path / "ARCHITECTURE.md").read_text(encoding="utf-8") == doc

@@ -49,19 +49,27 @@ def test_read_missing_and_write_directory_raise(tmp_path: Path) -> None:
     ws.write_text("pkg", "data")
 
 
-def test_load_context_excludes_target_and_enforces_budget(tmp_path: Path) -> None:
+def test_load_context_excludes_target_and_skips_missing(tmp_path: Path) -> None:
   ws = Workspace(tmp_path)
   target = ws.write_text("target.py", "x = 1\n")
   ws.write_text("a.py", "a" * 600)
-  ws.write_text("b.py", "b" * 600)
 
   payload = ws.load_context(
-    ["target.py", "a.py", "missing.py", "b.py"],
+    ["target.py", "a.py", "missing.py"],
     exclude=target,
     max_chars=900,
   )
 
   assert "target.py" not in payload
   assert "### Context File: a.py" in payload
+  assert "a" * 600 in payload
   assert "[Skipped: file not found]" in payload
-  assert "[Omitted: context budget reached]" in payload
+
+
+def test_load_context_raises_on_budget_overflow(tmp_path: Path) -> None:
+  ws = Workspace(tmp_path)
+  ws.write_text("a.py", "a" * 600)
+  ws.write_text("b.py", "b" * 600)
+
+  with pytest.raises(WorkspaceError, match="exceeds remaining budget"):
+    ws.load_context(["a.py", "b.py"], max_chars=900)

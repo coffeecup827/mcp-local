@@ -80,6 +80,8 @@ class LlamaClient:
       "temperature": resolved_temp,
       "max_tokens": resolved_max_tokens,
       "stream": False,
+      "top_p": self._settings.llm_top_p,
+      "presence_penalty": self._settings.llm_presence_penalty,
       "chat_template_kwargs": {"enable_thinking": self._settings.llm_enable_thinking},
     }
 

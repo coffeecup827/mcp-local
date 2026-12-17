@@ -61,20 +61,14 @@ async def test_patch_file_applies_and_returns_diff(tmp_path: Path) -> None:
   assert "return a + b + 1" in (tmp_path / "calc.py").read_text(encoding="utf-8")
 
 
-async def test_patch_file_retries_on_match_and_syntax_errors(tmp_path: Path) -> None:
+async def test_patch_file_retries_on_parse_and_match_errors(tmp_path: Path) -> None:
   (tmp_path / "mod.py").write_text("def greet() -> str:\n  return 'hi'\n", encoding="utf-8")
+  bad_parse = "No SEARCH/REPLACE markers here."
   bad_match = (
     "<<<<<<< SEARCH\n"
     "  return 'missing'\n"
     "=======\n"
     "  return 'hello'\n"
-    ">>>>>>> REPLACE"
-  )
-  bad_syntax = (
-    "<<<<<<< SEARCH\n"
-    "  return 'hi'\n"
-    "=======\n"
-    "  return 'hello\n"
     ">>>>>>> REPLACE"
   )
   good_patch = (
@@ -84,7 +78,7 @@ async def test_patch_file_retries_on_match_and_syntax_errors(tmp_path: Path) -> 
     "  return 'hello'\n"
     ">>>>>>> REPLACE"
   )
-  app = _build_app(tmp_path, [bad_match, bad_syntax, good_patch], max_retries=3)
+  app = _build_app(tmp_path, [bad_parse, bad_match, good_patch], max_retries=3)
   async with app.http:
     res = await run_patch_file(app, "mod.py", "Return 'hello'.")
 
