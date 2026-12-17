@@ -1,0 +1,1 @@
+"""Deterministic code patching and syntax validation engine (no MCP/HTTP deps)."""
