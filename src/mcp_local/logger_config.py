@@ -9,7 +9,7 @@ _LOG_LEVELS: dict[str, int] = {
   "CRITICAL": logging.CRITICAL,
 }
 
-def logger(level: str = "INFO") -> None:
+def logger_config(level: str = "INFO") -> None:
   """Configure root logging strictly to stderr so stdout stays pure JSON-RPC."""
   resolvedLogLevel = _LOG_LEVELS.get(level.upper(), logging.INFO)
 
